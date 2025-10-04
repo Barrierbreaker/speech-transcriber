@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>YouTube + Local Video Transcription</title>
+  <style>
+    body { font-family: Arial, sans-serif; text-align: center; padding: 20px; }
+    #status { margin: 10px; font-weight: bold; }
+    textarea { width: 100%; height: 200px; margin-top: 20px; }
+    button, select, input { padding: 8px 12px; margin: 10px; }
+    video { margin-top: 20px; max-width: 100%; border: 1px solid #ccc; }
+  </style>
+</head>
+<body>
+  <h1>🎥 Video → Live Subtitles</h1>
+
+  <div>
+    <input type="text" id="ytLink" placeholder="Вставь YouTube ссылку" size="40">
+    <button id="loadVideo">Load YouTube</button>
+    <br>
+    <label>или выбери локальный файл:</label>
+    <input type="file" id="localFile" accept="video/*">
+  </div>
+
+  <div id="player"></div>
+  <video id="localPlayer" controls style="display:none;"></video>
+
+  <div>
+    <label for="langSelect">🌐 Язык распознавания:</label>
+    <select id="langSelect">
+      <option value="en-US">🇺🇸 Английский</option>
+      <option value="de-DE">🇩🇪 Немецкий</option>
+      <option value="uk-UA">🇺🇦 Украинский</option>
+      <option value="ru-RU">🇷🇺 Русский</option>
+    </select>
+  </div>
+
+  <button id="startBtn">Start Transcription</button>
+  <button id="stopBtn" disabled>Stop</button>
+  <button id="downloadBtn" disabled>Download SRT</button>
+
+  <div id="status">⏸ Ожидание…</div>
+  <textarea id="output" readonly></textarea>
+
+  <script>
+    // Загружаем YouTube API
+    let tag = document.createElement('script');
+    tag.src = "https://www.youtube.com/iframe_api";
+    document.body.appendChild(tag);
+
+    let ytPlayer = null;
+    let localPlayer = document.getElementById("localPlayer");
+    let isLocal = false;
+    let recognition, buffer = "", startTime = null, srtCounter = 1;
+    const statusEl = document.getElementById("status");
+    const out = document.getElementById("output");
+    const langSelect = document.getElementById("langSelect");
+    let isRunning = false;
+    let interimBuffer = ""; // Буфер для промежуточных результатов
+
+    function formatTimestamp(seconds) {
+      let ms = Math.floor((seconds % 1) * 1000);
+      let secs = Math.floor(seconds % 60);
+      let mins = Math.floor((seconds / 60) % 60);
+      let hrs = Math.floor(seconds / 3600);
+      return `${hrs.toString().padStart(2, '0')}:${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')},${ms.toString().padStart(3, '0')}`;
+    }
+
+    document.getElementById("loadVideo").onclick = () => {
+      let url = document.getElementById("ytLink").value;
+      let videoId = url.split("v=")[1]?.split("&")[0];
+      if (!videoId) { alert("Неверная ссылка"); return; }
+
+      isLocal = false;
+      localPlayer.style.display = "none";
+      localPlayer.pause();
+
+      if (ytPlayer) ytPlayer.destroy();
+      ytPlayer = new YT.Player('player', {
+        height: '360',
+        width: '640',
+        videoId: videoId,
+        events: { 'onReady': (e) => e.target.playVideo() }
+      });
+    };
+
+    document.getElementById("localFile").onchange = (e) => {
+      let file = e.target.files[0];
+      if (!file) return;
+
+      isLocal = true;
+      if (ytPlayer) ytPlayer.destroy();
+      document.getElementById("player").innerHTML = "";
+
+      let url = URL.createObjectURL(file);
+      localPlayer.src = url;
+      localPlayer.style.display = "block";
+      localPlayer.load();
+      localPlayer.play();
+    };
+
+    document.getElementById("startBtn").onclick = () => {
+      if (!window.SpeechRecognition && !window.webkitSpeechRecognition) {
+        alert("❌ SpeechRecognition не поддерживается, попробуй Chrome");
+        return;
+      }
+      if (isRunning) return;
+
+      isRunning = true;
+      startRecognition();
+      document.getElementById("downloadBtn").disabled = false;
+    };
+
+    function startRecognition() {
+      recognition = new (window.SpeechRecognition || window.webkitSpeechRecognition)();
+      recognition.continuous = true;
+      recognition.interimResults = true;
+      recognition.lang = langSelect.value;
+
+      recognition.onstart = () => {
+        if (!startTime) startTime = Date.now();
+        if (isLocal) localPlayer.play();
+        else if (ytPlayer) ytPlayer.playVideo();
+        statusEl.textContent = "🎤 Слушаю… (" + recognition.lang + ")";
+      };
+
+      recognition.onspeechstart = () => statusEl.textContent = "📝 Думаю…";
+
+      recognition.onresult = (evt) => {
+        let final = "", interim = "";
+        for (let i = evt.resultIndex; i < evt.results.length; i++) {
+          let r = evt.results[i];
+          if (r.isFinal) final += r[0].transcript;
+          else interim += r[0].transcript;
+        }
+        if (final) {
+          let currentTime = (Date.now() - startTime) / 1000;
+          let startTimestamp = formatTimestamp(currentTime - final.length / 10);
+          let endTimestamp = formatTimestamp(currentTime);
+          let srtEntry = `${srtCounter++}\n${startTimestamp} --> ${endTimestamp}\n${final.trim()}\n\n`;
+          buffer += srtEntry;
+          interimBuffer = ""; // Очищаем промежуточный буфер
+          statusEl.textContent = "✅ Готово";
+        } else if (interim) {
+          interimBuffer = interim; // Сохраняем промежуточные результаты
+          statusEl.textContent = "⌛ Думаю…";
+        }
+        out.value = buffer + (interimBuffer ? `[⏳ ${interimBuffer}]` : "");
+        out.scrollTop = out.scrollHeight;
+      };
+
+      recognition.onerror = (evt) => {
+        console.error("SpeechRecognition error:", evt.error);
+        statusEl.textContent = "❌ Ошибка: " + evt.error;
+        if (evt.error === 'not-allowed') {
+          alert("Разрешение на микрофон отозвано. Перезагрузите страницу.");
+          isRunning = false;
+          document.getElementById("startBtn").disabled = false;
+          document.getElementById("stopBtn").disabled = true;
+          document.getElementById("downloadBtn").disabled = buffer === "";
+        }
+      };
+
+      recognition.onend = () => {
+        if (interimBuffer) {
+          // Сохраняем промежуточные результаты, если они есть
+          let currentTime = (Date.now() - startTime) / 1000;
+          let startTimestamp = formatTimestamp(currentTime - interimBuffer.length / 10);
+          let endTimestamp = formatTimestamp(currentTime);
+          let srtEntry = `${srtCounter++}\n${startTimestamp} --> ${endTimestamp}\n${interimBuffer.trim()}\n\n`;
+          buffer += srtEntry;
+          interimBuffer = "";
+          out.value = buffer;
+          out.scrollTop = out.scrollHeight;
+        }
+        statusEl.textContent = "⏹️ Перезапуск через 2 сек...";
+        if (isRunning) {
+          setTimeout(() => {
+            if (isRunning && (!recognition || recognition.readyState !== 'started')) {
+              startRecognition();
+            }
+          }, 2000); // Увеличенный интервал
+        } else {
+          statusEl.textContent = "⏸ Остановлено";
+          document.getElementById("startBtn").disabled = false;
+          document.getElementById("stopBtn").disabled = true;
+          document.getElementById("downloadBtn").disabled = buffer === "";
+        }
+      };
+
+      recognition.start();
+      document.getElementById("startBtn").disabled = true;
+      document.getElementById("stopBtn").disabled = false;
+    }
+
+    document.getElementById("stopBtn").onclick = () => {
+      isRunning = false;
+      if (recognition) recognition.stop();
+      if (isLocal) localPlayer.pause();
+      else if (ytPlayer) ytPlayer.pauseVideo();
+    };
+
+    document.getElementById("downloadBtn").onclick = () => {
+      if (buffer) {
+        let blob = new Blob([buffer], { type: 'text/plain' });
+        let url = URL.createObjectURL(blob);
+        let a = document.createElement('a');
+        a.href = url;
+        a.download = 'transcript.srt';
+        a.click();
+        URL.revokeObjectURL(url);
+      }
+    };
+  </script>
+</body>
+</html>
